@@ -27,7 +27,7 @@ using Microsoft.Win32;
 static class Program
 {
     public const string Name = "RigCord";
-    public const string Version = "3.6";
+    public const string Version = "3.7";
     // Project page. Used for the clickable profile picture, the "Get RigCord" button and the footer link.
     public const string GitHubUrl = "https://github.com/Nikoladab/RigCord";
     public const string LatestReleaseApi = "https://api.github.com/repos/Nikoladab/RigCord/releases/latest";
@@ -429,9 +429,43 @@ class Stats : IDisposable
         return "Unknown CPU";
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public int StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevicesW(string dev, int i, ref DISPLAY_DEVICE dd, int flags);
+
+    // Names of the graphics adapters that are in the PC right now. The registry class key below also keeps
+    // entries for cards that were removed (e.g. an old Radeon after upgrading to a GeForce), so it is filtered by this.
+    static HashSet<string> PresentAdapters()
+    {
+        HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            for (int i = 0; i < 32; i++)
+            {
+                DISPLAY_DEVICE dd = new DISPLAY_DEVICE();
+                dd.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                if (!EnumDisplayDevicesW(null, i, ref dd, 0)) break;
+                if (!string.IsNullOrEmpty(dd.DeviceString)) names.Add(dd.DeviceString.Trim());
+            }
+        }
+        catch { }
+        return names;
+    }
+
     static void DetectGpu(out string name, out double vramGb)
     {
         string best = null; int bestScore = -1; double bestVram = 0;
+        HashSet<string> present = PresentAdapters();
+        // pass 0: only installed cards; pass 1 (fallback if names didn't match): every card Windows knows
+        for (int pass = 0; pass < 2 && best == null; pass++)
         try
         {
             using (RegistryKey cls = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"))
@@ -447,6 +481,7 @@ class Stats : IDisposable
                                 if (k == null) continue;
                                 string d = Convert.ToString(k.GetValue("DriverDesc"));
                                 if (string.IsNullOrEmpty(d)) continue;
+                                if (pass == 0 && present.Count > 0 && !present.Contains(d.Trim())) continue; // card no longer installed
                                 double vram = ReadVram(k);
                                 int sc = Score(d) * 1000 + (int)Math.Min(999, vram);
                                 if (sc > bestScore) { bestScore = sc; best = d; bestVram = vram; }
